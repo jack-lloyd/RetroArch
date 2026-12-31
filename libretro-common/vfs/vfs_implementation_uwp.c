@@ -120,6 +120,13 @@ struct libretro_vfs_implementation_dir
     bool name_valid;   /* name_utf8 is the current entry's name */
 };
 
+#ifdef HAVE_SMBCLIENT
+static bool uwp_path_is_smb(const char *path)
+{
+   return path && !strncmp(path, "smb://", 6);
+}
+#endif
+
 /* UWP deals with paths containing / instead of
  * \ way worse than normal Windows */
 /* and RetroArch may sometimes mix them
@@ -1158,10 +1165,15 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
 {
    WIN32_FILE_ATTRIBUTE_DATA attribdata;
    wchar_t local[MAX_PATH];
-   wchar_t *wide = uwp_wide_path(path, local, true);
+   wchar_t *wide;
    int ret       = 0;
 
-   if (!wide)
+#ifdef HAVE_SMBCLIENT
+   if (uwp_path_is_smb(path))
+      return retro_vfs_stat_smb(path, size, NULL);
+#endif
+
+   if (!(wide = uwp_wide_path(path, local, true)))
       return 0;
 
    /* Try Win32 first, this should work in AppData */
@@ -1191,14 +1203,22 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
 
 bool retro_vfs_quiet_impl(const char *path, int waits)
 {
+#ifdef HAVE_SMBCLIENT
+   if (uwp_path_is_smb(path))
+      return retro_vfs_quiet_smb(waits);
+#endif
    (void)path;
    (void)waits;
    return false;
 }
 
-/* The stat above has no network schemes */
 int retro_vfs_presence_impl(const char *path)
 {
+#ifdef HAVE_SMBCLIENT
+   /* An unreachable share is not a missing file */
+   if (uwp_path_is_smb(path))
+      return retro_vfs_presence_smb(path);
+#endif
    return (retro_vfs_stat_64_impl(path, NULL) & RETRO_VFS_STAT_IS_VALID) ? 1 : 0;
 }
 
@@ -1265,7 +1285,22 @@ int retro_vfs_get_mtime_impl(const char *path, int64_t *mtime)
     wchar_t *wide;
     BOOL ok;
 
-    if (!mtime || !(wide = uwp_wide_path(path, local, true)))
+    if (!mtime)
+        return -1;
+
+#ifdef HAVE_SMBCLIENT
+    if (uwp_path_is_smb(path))
+    {
+        /* Left as it is when the server reports no time */
+        int64_t t = 0;
+        if (!retro_vfs_stat_smb(path, NULL, &t) || !t)
+            return -1;
+        *mtime = t;
+        return 0;
+    }
+#endif
+
+    if (!(wide = uwp_wide_path(path, local, true)))
         return -1;
 
     ok = GetFileAttributesExFromAppW(wide, GetFileExInfoStandard, &attribdata);

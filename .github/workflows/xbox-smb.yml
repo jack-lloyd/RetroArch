@@ -1,0 +1,68 @@
+name: Xbox UWP (SMB playlist fix)
+
+# Builds only the Xbox Series X|S package, on pushes to this branch.
+on:
+  push:
+    branches: [xbox-smb]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Add msbuild to PATH
+        uses: microsoft/setup-msbuild@v3
+
+      # Cores load from inside the package on Xbox and the source tree
+      # has none, so take the ones the official nightly ships.
+      - name: Copy cores from the official nightly
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url  = 'https://buildbot.libretro.com/nightly/windows-msvc2026-uwp/x86_64/RetroArch-MSVC26-UWP64.7z'
+          $work = Join-Path $env:RUNNER_TEMP 'nightly'
+          $dest = 'pkg/msvc/msvc-uwp/cores/x64/cores'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          Invoke-WebRequest $url -OutFile "$work/nightly.7z"
+          7z x "$work/nightly.7z" "-o$work/archive" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the nightly' }
+          $n = 0
+          Get-ChildItem "$work/archive" -Recurse -File |
+            Where-Object { $_.Extension -in '.appx', '.msix' -and $_.FullName -notmatch 'Dependencies' } |
+            ForEach-Object {
+              $n++
+              7z x $_.FullName "-o$work/package$n" -y | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "Could not extract $($_.Name)" }
+            }
+          $cores = @(Get-ChildItem $work -Recurse -File -Filter '*_libretro.dll')
+          $cores | Copy-Item -Destination $dest -Force
+          Write-Host "Copied $($cores.Count) cores"
+          if ($cores.Count -eq 0) {
+            Write-Host '::warning::The nightly has no bundled cores, so this package has none either'
+          }
+
+      # A higher version than the nightly's 1.22.2.0, so it installs as
+      # an update and keeps the app's data.
+      - name: Raise the package version
+        shell: pwsh
+        run: |
+          $f = 'pkg/msvc/msvc-uwp/Package.appxmanifest'
+          $t = Get-Content $f -Raw
+          $u = $t -replace '(<Identity [^>]*Version="\d+\.\d+\.\d+)\.\d+"', '$1.1"'
+          if ($u -eq $t) { throw 'Package version not found' }
+          Set-Content $f $u -NoNewline -Encoding utf8
+
+      - name: Build
+        working-directory: pkg/msvc
+        run: msbuild -p:"Configuration=Release" -p:"Platform=x64" .\RetroArch-msvc2026-UWP.sln
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RetroArch-Xbox-SMB
+          path: pkg/msvc/AppPackages/RetroArch-msvc2026-UWP
+          if-no-files-found: error
