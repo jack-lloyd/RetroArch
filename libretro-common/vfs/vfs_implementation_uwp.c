@@ -641,6 +641,20 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
         if (!retro_vfs_file_open_smb(stream, path, mode, hints))
             goto error;
 
+        /* A truncating open leaves nothing to measure */
+        if (     mode != RETRO_VFS_FILE_ACCESS_WRITE
+              && mode != RETRO_VFS_FILE_ACCESS_READ_WRITE)
+        {
+            if (retro_vfs_file_seek_internal(stream, 0, SEEK_END) != 0)
+                stream->size = -1;
+            else
+            {
+                stream->size = retro_vfs_file_tell_impl(stream);
+                if (retro_vfs_file_seek_internal(stream, 0, SEEK_SET) != 0)
+                    goto error;
+            }
+        }
+
         if (wide_path != local)
             free(wide_path);
         return stream;
